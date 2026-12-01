@@ -17,6 +17,9 @@ within a major version.
   value 1e9), while subnormals alone appeared in one real fp32 model, so they are
   reported as detail, not as the trigger. Receipts record the setting, and a
   file over the scan cap is marked as `header and BF16/F32 values` read.
+- The weight value check is also available as the MCP tool's
+  `check_weight_values` argument, and through `hayward hub`, which names any
+  `.safetensors` file it read by header only as not value-checked.
 
 ## 1.18.3 (2026-11-26)
 

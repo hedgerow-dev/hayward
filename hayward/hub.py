@@ -390,6 +390,17 @@ def main(argv: list[str]) -> int:
         if names:
             print(f"hayward hub: read only the {read} of {len(names)} big file(s), "
                   f"not the tensor data: {', '.join(names)}", file=sys.stderr)
+    # A SafeTensors file read by its header is zeros past it on disk, so
+    # --check-weight-values had nothing to read there; say so rather than let the
+    # run read as having checked it.
+    header_only = [name for name, _, what, _ in got["partial"] if what == "header"]
+    # argparse also takes an unambiguous prefix (--check-weight), so match those too.
+    value_check = any(len(f) >= len("--check-w") and "--check-weight-values".startswith(f)
+                      for f in scan_flags)
+    if header_only and value_check:
+        print(f"hayward hub: weight values were not checked in {len(header_only)} big file(s) "
+              f"read by header only: {', '.join(header_only)}; raise --max-file-mb to fetch "
+              f"them whole", file=sys.stderr)
     for name, size, reason in got["too_large"]:
         print(f"hayward hub: NOT SCANNED ({size / 1_000_000:.0f} MB, {reason}): {name}", file=sys.stderr)
     if got["too_large"]:

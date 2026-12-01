@@ -19,12 +19,15 @@ from hayward.findings import is_coverage_gap
 from hayward.scanner import ModelFileScanner
 
 
-def scan_path(path: str, fail_on: str = "high") -> dict[str, Any]:
+def scan_path(path: str, fail_on: str = "high",
+              check_weight_values: bool = False) -> dict[str, Any]:
     """Scan a file or directory and return a verdict with its findings.
 
     `blocked` means a finding at or above `fail_on`, the same gate as
     `hayward scan --fail-on`. `incomplete` means nothing reached the gate but
     some file was not fully read, so the result says nothing about it.
+    `check_weight_values` also reads every BF16/F32 SafeTensors weight
+    (MFV-ST-007, as `hayward scan --check-weight-values`); it reads whole files.
     Raises ValueError for a missing path, a path that is neither a regular
     file nor a directory, or an unknown threshold.
     """
@@ -38,6 +41,7 @@ def scan_path(path: str, fail_on: str = "high") -> dict[str, Any]:
         raise ValueError(f"not a regular file or directory: {path}")
 
     scanner = ModelFileScanner()
+    scanner.check_weight_values = check_weight_values
     if target.is_dir():
         findings = scanner.scan_directory(target)
     else:
@@ -71,14 +75,17 @@ def serve() -> None:
         name="scan_path",
         annotations=ToolAnnotations(read_only_hint=True, open_world_hint=False),
     )
-    def scan_path_tool(path: str, fail_on: str = "high") -> str:
+    def scan_path_tool(path: str, fail_on: str = "high", check_weight_values: bool = False) -> str:
         """Scan a model file or directory for unsafe content without loading it.
 
         Returns JSON with a verdict (blocked, clean or incomplete) and the
-        findings. Call this before loading any model file.
+        findings. Call this before loading any model file. Set
+        check_weight_values to also read SafeTensors weights for the
+        Weight2Shell amplifier (slower: reads whole files); worth it before an
+        agent with tools runs on the model.
         """
         try:
-            return json.dumps(scan_path(path, fail_on))
+            return json.dumps(scan_path(path, fail_on, check_weight_values))
         except (OSError, ValueError) as exc:
             raise ToolError(str(exc)) from exc
 

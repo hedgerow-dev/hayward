@@ -89,6 +89,9 @@ network, and nothing is loaded or run. Any other flag goes to `scan`.
   so on stderr; the tensor data is not read and the partial read cannot be
   checked against the Hub's file hash. At most 64 MB is fetched per file and 16
   pickle members are read.
+- `--check-weight-values` works with `hayward hub` too, but only on files fetched
+  whole. A `.safetensors` file read by its header has no weights on disk, and the
+  run names it as not value-checked; raise `--max-file-mb` to cover it.
 - Anything else over the cap is named on stderr as `NOT SCANNED`, with the
   reason: an older non-zip checkpoint, a `.gguf` or `.onnx` file, a zip that
   will not parse. A clean result does not cover those files; raise
@@ -410,7 +413,7 @@ claude mcp add hayward -- hayward mcp
 ```
 
 `hayward mcp` runs a stdio MCP server with one tool, `scan_path(path,
-fail_on="high")`. It returns JSON with the findings and a `verdict`:
+fail_on="high", check_weight_values=false)`. It returns JSON with the findings and a `verdict`:
 
 - `blocked`: a finding at or above `fail_on`, the same gate as `--fail-on`.
 - `incomplete`: nothing reached the gate, but a file was not fully read.
@@ -420,6 +423,10 @@ A missing path comes back as a tool error. The tool is read-only, never loads
 the model and makes no network calls, so an agent can be told to scan any
 model file before loading it. The extra adds the official MCP Python SDK
 (MIT); the core install is unchanged.
+
+`check_weight_values` turns on the [weight value check](#weight-values)
+(`MFV-ST-007`). It is slower, since it reads whole files, and worth it before
+an agent with tools runs on a model: that is the setup Weight2Shell targets.
 
 ## Python
 
@@ -754,7 +761,9 @@ are reported as detail, never as the trigger.
 The check is off by default because it reads whole files (about 0.3 to 0.5 GB/s),
 where the default scan reads only the SafeTensors header. It needs no extra
 dependency. It does not see backdoors trained into normal-looking weights, and a
-quantized copy of a model (GGUF Q4/Q5) is not checked. Treat a finding as "test
+quantized copy of a model (GGUF Q4/Q5) is not checked. The same check is
+available as `hayward hub ... --check-weight-values` and as the MCP tool's
+`check_weight_values` argument. Treat a finding as "test
 this model on the hardware it will run on before giving it tools", not as proof
 of a backdoor.
 
