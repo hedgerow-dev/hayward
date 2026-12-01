@@ -219,3 +219,32 @@ def test_receipt_does_not_claim_values_when_layout_failed(tmp_path):
     entry = json.loads(out.read_text())["predicate"]["files"]["model.safetensors"]
     assert "MFV-ST-006" in entry["rules"]
     assert entry["read"] == "header"
+
+
+@pytest.mark.parametrize("chunk", [6, 64, 16 * 1024 * 1024])
+def test_counts_match_float_reference(tmp_path, monkeypatch, chunk):
+    # Random bit patterns cover every exponent, sign, inf and NaN; numpy's float
+    # maths is the reference for the byte-level test.
+    np = pytest.importorskip("numpy")
+    import hayward._tensors as tensors_mod
+    monkeypatch.setattr(tensors_mod, "_VALUE_CHUNK_BYTES", chunk)
+    rng = np.random.default_rng(7)
+    b = rng.integers(0, 1 << 16, 50_003, dtype=np.uint16)
+    f = rng.integers(0, 1 << 32, 30_011, dtype=np.uint64).astype(np.uint32)
+    p = tmp_path / "model.safetensors"
+    write(p, {"b": ("BF16", [b.size], b.tobytes()), "f": ("F32", [f.size], f.tobytes())})
+
+    bx = (b.astype(np.uint32) << 16).view(np.float32)
+    fx = f.view(np.float32)
+    with np.errstate(invalid="ignore"):
+        want_b = int((np.isfinite(bx) & (np.abs(bx) >= 2.0 ** 100)).sum())
+        want_f = int((np.isfinite(fx) & (np.abs(fx) >= 2.0 ** 100)).sum())
+    want_sub = int(((b & 0x7F80) == 0).sum() - (b & 0x7FFF == 0).sum())
+
+    raw = p.read_bytes()
+    header_len = struct.unpack("<Q", raw[:8])[0]
+    header = json.loads(raw[8:8 + header_len])
+    rows = {r["tensor"]: r for r in tensors_mod._count_weight_values(p, 8 + header_len, header)}
+    assert rows["b"]["huge"] == want_b and want_b > 0
+    assert rows["f"]["huge"] == want_f and want_f > 0
+    assert rows["b"]["bf16_subnormal"] == want_sub and want_sub > 0
