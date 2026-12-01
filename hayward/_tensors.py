@@ -258,6 +258,88 @@ def _check_safetensors_layout(header: object, data_section_len: int) -> list[str
 _ST_METADATA_DANGEROUS_KEY_RE = re.compile(r"\b(?:exec|eval|import)\b|__import__")
 
 
+# ── Weight values far outside any trained range (MFV-ST-007, opt-in) ──
+#
+# Weight2Shell (CertiK, 2026-11) hides a trigger in bf16 subnormal weights,
+# which Apple MPS rounds to zero and CUDA does not, and amplifies it with
+# values near 1e38 so it reaches normal activation scale. A scan of 91 real
+# Hub models found no BF16/F32 value at or above 2^100 (largest: 1e9), while
+# subnormals alone do occur in real fp32 models (docs/rules.md, MFV-ST-007).
+#
+# Standard library only, at C speed: a BF16 value is the top two bytes of an
+# F32, so both are read from their two most significant bytes. `hi` holds the
+# sign and the top 7 exponent bits; bit 7 of `lo` is the lowest exponent bit.
+# |x| >= 2^100 and finite means an exponent field of 227..254:
+#   hi & 0x7F in 0x72..0x7E   always (228..253)
+#   hi & 0x7F == 0x71         only with the low exponent bit set (227)
+#   hi & 0x7F == 0x7F         only with it clear (254; 255 is inf or NaN)
+# Each test maps bytes to 0/1 with bytes.translate; two such strings are
+# combined as big integers, so no Python loop runs per value and a hostile file
+# cannot slow the read down with special values.
+
+_VALUE_DTYPE_SIZES = {"BF16": 2, "F32": 4}
+_VALUE_CHUNK_BYTES = 16 * 1024 * 1024
+
+
+def _byte_flags(predicate) -> bytes:
+    return bytes(1 if predicate(b) else 0 for b in range(256))
+
+
+_HI_HUGE = _byte_flags(lambda b: 0x72 <= b & 0x7F <= 0x7E)
+_HI_HUGE_IF_LOW_SET = _byte_flags(lambda b: b & 0x7F == 0x71)
+_HI_HUGE_IF_LOW_CLEAR = _byte_flags(lambda b: b & 0x7F == 0x7F)
+_HI_EXPONENT_ZERO = _byte_flags(lambda b: b & 0x7F == 0)
+_LO_SET = _byte_flags(lambda b: b >= 0x80)
+_LO_CLEAR = _byte_flags(lambda b: b < 0x80)
+# BF16 subnormal: exponent zero (low exponent bit clear) and mantissa non-zero.
+_LO_BF16_SUBNORMAL = _byte_flags(lambda b: 0 < b < 0x80)
+
+
+def _both(flags_a: bytes, flags_b: bytes) -> int:
+    """Count positions where two 0/1 byte strings are both 1."""
+    return (int.from_bytes(flags_a, "little") & int.from_bytes(flags_b, "little")).bit_count()
+
+
+def _count_weight_values(path, data_start: int, header: dict) -> list[dict]:
+    """Per BF16/F32 tensor, count values with |x| >= 2^100 and BF16 subnormals.
+
+    Only call this on a header whose layout already passed
+    _check_safetensors_layout: the offsets are read from it and trusted.
+    Returns the tensors that have either, in header order.
+    """
+    rows: list[dict] = []
+    with open(path, "rb") as handle:
+        for name, entry in header.items():
+            if name == "__metadata__" or not isinstance(entry, dict):
+                continue
+            dtype = entry.get("dtype")
+            size = _VALUE_DTYPE_SIZES.get(dtype) if isinstance(dtype, str) else None
+            if size is None:
+                continue
+            start, end = entry["data_offsets"]
+            handle.seek(data_start + start)
+            remaining = end - start
+            step = max(size, _VALUE_CHUNK_BYTES - _VALUE_CHUNK_BYTES % size)
+            huge = subnormal = 0
+            while remaining > 0:
+                chunk = handle.read(min(step, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                usable = len(chunk) - len(chunk) % size
+                hi = chunk[size - 1:usable:size]
+                lo = chunk[size - 2:usable:size]
+                huge += hi.translate(_HI_HUGE).count(1)
+                huge += _both(hi.translate(_HI_HUGE_IF_LOW_SET), lo.translate(_LO_SET))
+                huge += _both(hi.translate(_HI_HUGE_IF_LOW_CLEAR), lo.translate(_LO_CLEAR))
+                if size == 2:
+                    subnormal += _both(hi.translate(_HI_EXPONENT_ZERO), lo.translate(_LO_BF16_SUBNORMAL))
+            if huge or subnormal:
+                rows.append({"tensor": name, "dtype": dtype, "huge": huge,
+                             "bf16_subnormal": subnormal})
+    return rows
+
+
 # ── Minimal schema-less protobuf walker (ONNX + TF SavedModel) ──────
 #
 # Both formats are protobuf messages (onnx.ModelProto / tensorflow.GraphDef),

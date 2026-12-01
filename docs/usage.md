@@ -44,6 +44,7 @@ relative to their common ancestor (or absolute paths when they share none).
 | `--allowlist` | off | JSON allowlist of findings to suppress (see [Allowlisting](#allowlisting-findings)) |
 | `--baseline` | off | A prior JSON report; `--fail-on` then applies only to *new* findings (see [Baseline mode](#baseline-mode)) |
 | `--check-signatures` | off | Also report sibling signature/attestation artifacts. Detection only, not verification |
+| `--check-weight-values` | off | Also read every BF16/F32 SafeTensors weight and report values at or above 2^100 (`MFV-ST-007`, see [Weight values](#weight-values)). Reads whole files |
 | `--color` | `auto` | `auto`, `always` or `never`. `auto` uses colour only when stdout is a terminal and `NO_COLOR` is not set |
 | `--no-colour` | off | Plain output regardless of terminal (same as `--color never`) |
 
@@ -735,6 +736,27 @@ For an ad-hoc filter without a config file, `rule_id` is in the JSON report, so
 hayward scan ./models -f json \
   | jq '.findings | map(select(.rule_id != "MFV-PICKLE-004"))'
 ```
+
+## Weight values
+
+`--check-weight-values` reads every BF16 and F32 tensor in a SafeTensors file and
+reports values at or above 2^100 (about 1.3e30) as a HIGH `MFV-ST-007` finding,
+listing the tensors and how many such values each holds.
+
+This is the amplifier of a Weight2Shell-style backdoor (CertiK, November 2026):
+tiny subnormal weights that some hardware rounds to zero and some does not, made
+large enough to matter by values near 1e38, so the same file behaves differently
+on an Apple GPU and an NVIDIA one. A matching file hash does not help here. In a
+scan of 91 real Hugging Face models no weight came anywhere near this range (the
+largest was 1e9), while subnormals alone do occur in real fp32 models, so they
+are reported as detail, never as the trigger.
+
+The check is off by default because it reads whole files (about 0.3 to 0.5 GB/s),
+where the default scan reads only the SafeTensors header. It needs no extra
+dependency. It does not see backdoors trained into normal-looking weights, and a
+quantized copy of a model (GGUF Q4/Q5) is not checked. Treat a finding as "test
+this model on the hardware it will run on before giving it tools", not as proof
+of a backdoor.
 
 ## Signatures
 

@@ -4,6 +4,20 @@ Notable changes, newest first. Versions follow [semantic versioning](https://sem
 Rule identifiers are part of the public interface and will not be renamed
 within a major version.
 
+## Unreleased
+
+### Added
+
+- `--check-weight-values` (opt-in): reads every BF16/F32 SafeTensors weight and
+  reports values at or above 2^100 as `MFV-ST-007` HIGH. That is the amplifier of
+  a Weight2Shell-style backdoor (CertiK, November 2026), where subnormal weights
+  make the same file act differently on Apple and NVIDIA hardware. Off by default
+  because it reads whole files; standard library only. Before building it we
+  scanned 91 real Hugging Face models: none came near the threshold (largest
+  value 1e9), while subnormals alone appeared in one real fp32 model, so they are
+  reported as detail, not as the trigger. Receipts record the setting, and a
+  file over the scan cap is marked as `header and BF16/F32 values` read.
+
 ## 1.18.3 (2026-11-26)
 
 ### Fixed

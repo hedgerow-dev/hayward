@@ -43,6 +43,11 @@ NOTE = ("Analysis evidence: what Hayward found in each file, identified by hash.
         "It is not a safety certificate.")
 
 
+# A SafeTensors file with any of these was never value-checked: the header
+# could not be trusted, so --check-weight-values skipped its tensors.
+_VALUE_PASS_SKIPPED_BY = {"MFV-ST-001", "MFV-ST-002", "MFV-ST-003", "MFV-ST-004", "MFV-ST-006"}
+
+
 def build(files: list[Path], root: Path, findings: list[Finding], settings: dict[str, Any]) -> dict:
     verdicts = file_verdicts(findings)
     by_file: dict[str, list[Finding]] = {}
@@ -58,9 +63,13 @@ def build(files: list[Path], root: Path, findings: list[Finding], settings: dict
             "rules": sorted({f.rule_id for f in own if not is_coverage_gap(f)}),
             "coverage_gaps": sorted({f.rule_id for f in own if is_coverage_gap(f)}),
         }
-        # Over the cap, the scanner reads a SafeTensors file by its header only.
+        # Over the cap, the scanner reads a SafeTensors file by its header only,
+        # plus its BF16/F32 values when --check-weight-values is on and the layout
+        # checks passed (the value pass is skipped when a header or layout rule fired).
         if path.suffix.lower() == ".safetensors" and path.stat().st_size > settings.get("max_scan_bytes", 0):
-            entries[name]["read"] = "header"
+            values_read = settings.get("check_weight_values") and not (
+                set(entries[name]["rules"]) & _VALUE_PASS_SKIPPED_BY)
+            entries[name]["read"] = "header and BF16/F32 values" if values_read else "header"
     return {
         "_type": STATEMENT_TYPE,
         "subject": subjects,

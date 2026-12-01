@@ -107,6 +107,15 @@ CRITICAL.
 | `MFV-7Z-001` | INFO | - | A `.7z` archive is present and no extractor is available |
 | `MFV-LFS-001` | INFO | - | The file is a Git LFS pointer: a placeholder for content stored elsewhere, so the real bytes were never fetched and nothing was scanned |
 
+## Weight values (opt-in)
+
+Emitted only under `--check-weight-values`, which reads every BF16 and F32 tensor of
+a SafeTensors file whose layout passed `MFV-ST-006`.
+
+| Rule | Severity | CWE | Fires when |
+|------|----------|-----|------------|
+| `MFV-ST-007` | HIGH | - | A BF16 or F32 weight is at or above 2^100 (about 1.3e30) and finite: the amplifier of a Weight2Shell-style hardware-dependent backdoor. No weight in 91 real Hub models came near it (largest 1e9). BF16 subnormal counts are reported as detail only |
+
 ## Provenance (opt-in)
 
 Emitted only under `--check-signatures`. Detection and structural reporting
