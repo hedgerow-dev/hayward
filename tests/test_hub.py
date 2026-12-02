@@ -465,3 +465,34 @@ def test_a_payload_in_a_folder_local_scans_skip_is_still_scanned(monkeypatch, ca
     code, out, _ = run(["org/name", "--quiet"], capsys)
     assert code == 1
     assert "MFV-PICKLE-001" in out and folder in out
+
+
+def _huge_safetensors() -> bytes:
+    """One BF16 tensor holding 3e38: the MFV-ST-007 amplifier shape."""
+    import json
+    import struct
+    head = json.dumps({"w": {"dtype": "BF16", "shape": [2], "data_offsets": [0, 4]}}).encode()
+    return struct.pack("<Q", len(head)) + head + struct.pack("<f", 3e38)[2:] * 2
+
+
+def test_weight_value_check_runs_on_a_fetched_file(monkeypatch, capsys):
+    FakeHub(monkeypatch, {"model.safetensors": _huge_safetensors()})
+    code, out, _ = run(["org/name", "--quiet", "--format", "json", "--check-weight-values"], capsys)
+    assert "MFV-ST-007" in out and code == 1
+
+
+@pytest.mark.parametrize("flag", ["--check-weight-values", "--check-weight"])
+def test_weight_value_check_says_when_big_files_were_not_value_checked(monkeypatch, capsys, flag):
+    # Over --max-file-mb a SafeTensors file is fetched by its header only, so its
+    # values are zeros on disk: the run must not read as having checked them.
+    data = _huge_safetensors()
+    FakeHub(monkeypatch, {"model.safetensors": data}, sizes={"model.safetensors": 900 * 1024 * 1024})
+    _, out, err = run(["org/name", "--quiet", "--format", "json", flag], capsys)
+    assert "MFV-ST-007" not in out
+    assert "weight values were not checked" in err and "model.safetensors" in err
+
+
+def test_no_weight_value_note_without_the_flag(monkeypatch, capsys):
+    FakeHub(monkeypatch, {"model.safetensors": _huge_safetensors()}, sizes={"model.safetensors": 900 * 1024 * 1024})
+    _, _, err = run(["org/name", "--quiet"], capsys)
+    assert "weight values were not checked" not in err

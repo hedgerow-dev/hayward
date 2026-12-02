@@ -122,12 +122,25 @@ def test_stdio_server_lists_one_tool_and_returns_the_same_json(tmp_path):
         async with Client(params) as client:
             tools = (await client.list_tools()).tools
             hit = await client.call_tool("scan_path", {"path": evil})
+            deep = await client.call_tool("scan_path", {"path": evil, "check_weight_values": True})
             miss = await client.call_tool("scan_path", {"path": str(tmp_path / "absent")})
-            return tools, hit, miss
+            return tools, hit, deep, miss
 
-    tools, hit, miss = anyio.run(session)
+    tools, hit, deep, miss = anyio.run(session)
     assert [tool.name for tool in tools] == ["scan_path"]
     assert not hit.is_error
     assert json.loads(hit.content[0].text) == scan_path(evil)
+    assert json.loads(deep.content[0].text) == scan_path(evil, check_weight_values=True)
     assert miss.is_error
     assert "no such file" in miss.content[0].text
+
+
+def test_weight_value_check_is_opt_in(tmp_path):
+    import struct
+    head = json.dumps({"w": {"dtype": "BF16", "shape": [2], "data_offsets": [0, 4]}}).encode()
+    target = tmp_path / "model.safetensors"
+    target.write_bytes(struct.pack("<Q", len(head)) + head + struct.pack("<f", 3e38)[2:] * 2)
+    assert scan_path(str(target))["verdict"] == "clean"
+    result = scan_path(str(target), check_weight_values=True)
+    assert result["verdict"] == "blocked"
+    assert [f["rule_id"] for f in result["findings"]] == ["MFV-ST-007"]

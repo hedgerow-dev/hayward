@@ -192,6 +192,7 @@ from hayward._tensors import ONNX_DANGEROUS_OPS as ONNX_DANGEROUS_OPS
 from hayward._tensors import TF_DANGEROUS_OPS as TF_DANGEROUS_OPS
 from hayward._tensors import _check_safetensors_layout as _check_safetensors_layout
 from hayward._tensors import _check_tflite_layout as _check_tflite_layout
+from hayward._tensors import _count_weight_values as _count_weight_values
 from hayward._tensors import _extract_protobuf_strings as _extract_protobuf_strings
 from hayward._tensors import _fb_indirect as _fb_indirect
 from hayward._tensors import _fb_int_vector as _fb_int_vector
@@ -592,13 +593,14 @@ def _path_excluded(path: Path, root: Path, patterns: list[str]) -> bool:
 class _ScanConfig:
     """The scanner state a worker process must reproduce to scan identically.
 
-    Only these two settings change a file's findings, so they are the only
+    Only these settings change a file's findings, so they are the only
     thing shipped to workers. A frozen dataclass is picklable, which a closure
     over the parent scanner would not be.
     """
 
     max_scan_bytes: int
     check_signatures: bool
+    check_weight_values: bool
 
 
 # One configured scanner per worker process, built by the pool initializer and
@@ -615,6 +617,7 @@ def _worker_init(config: _ScanConfig) -> None:
     # the cli's --max-size does in the main process.
     scanner.MAX_SCAN_BYTES = config.max_scan_bytes
     scanner.check_signatures = config.check_signatures
+    scanner.check_weight_values = config.check_weight_values
     _WORKER_SCANNER = scanner
 
 
@@ -778,6 +781,10 @@ class ModelFileScanner:
         # hayward.signatures). Detection only: this tool does no cryptographic
         # verification and claims none.
         self.check_signatures = False
+        # Opt-in value pass over SafeTensors weights (MFV-ST-007, the CLI's
+        # --check-weight-values). Off by default: it reads every BF16/F32 tensor
+        # in full, about 0.3 GB/s, where the default scan reads only the header.
+        self.check_weight_values = False
         # Off for the CLI, where "the walk could not read a single opcode" is
         # silence by measured design (see _scan_pickle). A load-time caller turns
         # it on: it runs the loader next, and a walk stricter than the real
@@ -1677,11 +1684,12 @@ class ModelFileScanner:
         # Parallel path. The worker config must reach every worker process
         # (closures are not picklable), so it is carried in a small frozen
         # dataclass and rebuilt into a configured scanner once per worker by
-        # the pool initializer. max_size and check_signatures are the only
-        # state a worker's scan_file depends on.
+        # the pool initializer. max_size, check_signatures and
+        # check_weight_values are the only state a worker's scan_file depends on.
         config = _ScanConfig(
             max_scan_bytes=self.MAX_SCAN_BYTES,
             check_signatures=self.check_signatures,
+            check_weight_values=self.check_weight_values,
         )
         return _scan_paths_parallel(files, config, jobs, progress)
 
@@ -2139,6 +2147,12 @@ class ModelFileScanner:
                 metadata={"layout_problems": layout_problems[:20]},
             ))
 
+        # The value pass trusts the header's offsets, so it only runs when the
+        # layout check above found them consistent with the file.
+        if self.check_weight_values and not layout_problems:
+            findings.extend(self._scan_weight_values(
+                file_path, header, 8 + int(header_size)))
+
         # Validate metadata, flagging suspicious keys
         suspicious_keys: list[str] = []
         metadata = header.get("__metadata__", {})
@@ -2167,6 +2181,42 @@ class ModelFileScanner:
             ))
 
         return findings
+
+    def _scan_weight_values(self, file_path: Path, header: dict,
+                            data_start: int) -> list[Finding]:
+        """MFV-ST-007: BF16/F32 weight values at or above 2^100 (about 1.3e30).
+
+        No trained weight in a 91-model Hub sample came near this (largest 1e9);
+        Weight2Shell needs values near 1e38 to lift its subnormal trigger to a
+        normal activation, so the amplifier cannot be left out. BF16 subnormals
+        are reported as detail only: real fp32 training leaves subnormals too.
+        """
+        rows = _count_weight_values(file_path, data_start, header)
+        huge_rows = [r for r in rows if r["huge"]]
+        if not huge_rows:
+            return []
+        huge = sum(r["huge"] for r in rows)
+        subnormal = sum(r["bf16_subnormal"] for r in rows)
+        # Names come from the file's header: repr keeps control characters out of reports.
+        names = ", ".join(repr(r["tensor"]) for r in huge_rows[:5])
+        more = f" and {len(huge_rows) - 5} more" if len(huge_rows) > 5 else ""
+        return [Finding(
+            rule_id="MFV-ST-007",
+            message=(
+                f"{huge} weight value(s) are at or above 2^100 (about 1.3e30), far "
+                f"outside any trained range, in {names}{more}. That is the amplifier "
+                f"of a Weight2Shell-style backdoor, where tiny subnormal weights "
+                f"({subnormal} BF16 subnormals in this file) act differently on "
+                f"different hardware. Test the model on the hardware it will run on "
+                f"before giving it tools."
+            ),
+            severity=Severity.HIGH,
+            category=Category.AI_ML,
+            file_path=str(file_path),
+            confidence=0.7,
+            metadata={"huge_values": huge, "bf16_subnormals": subnormal,
+                      "tensors": rows[:20]},
+        )]
 
     # ── GGUF scanning ─────────────────────────────────────────────
 

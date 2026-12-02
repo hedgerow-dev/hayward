@@ -354,6 +354,12 @@ def main(argv: list[str] | None = None, *, label: str | None = None) -> int:
              "in-toto/SLSA). Detection only, not cryptographic verification",
     )
     scan.add_argument(
+        "--check-weight-values", action="store_true",
+        help="also read every BF16/F32 SafeTensors weight and report values at or "
+             "above 2^100, the amplifier of a Weight2Shell-style backdoor "
+             "(MFV-ST-007). Slower: reads whole files",
+    )
+    scan.add_argument(
         "--no-skip-dirs", action="store_true",
         help="walk every folder, including the ones a project scan skips "
              "(venv/, build/, dist/, site-packages/, ...). `hayward hub` always sets it",
@@ -446,6 +452,7 @@ def main(argv: list[str] | None = None, *, label: str | None = None) -> int:
     if args.no_skip_dirs:
         scanner.skip_dirs = frozenset()
     scanner.check_signatures = args.check_signatures
+    scanner.check_weight_values = args.check_weight_values
     if args.max_size is not None:
         # Setting the instance attribute shadows the class constant for this
         # run, and the value is carried to worker processes via _ScanConfig.
@@ -469,12 +476,14 @@ def main(argv: list[str] | None = None, *, label: str | None = None) -> int:
     if args.cache is not None:
         # Namespace the cache by the config that changes a file's verdict.
         # ScanCache already keys on file bytes plus the package version, but
-        # --check-signatures adds sibling-dependent findings and --max-size
-        # changes what counts as oversized, and neither is in the file's bytes.
+        # --check-signatures adds sibling-dependent findings, --check-weight-values
+        # adds MFV-ST-007 and --max-size changes what counts as oversized, and
+        # none of them is in the file's bytes.
         # Folding them into the version tag means a run with different flags
         # misses a cache written under another setting instead of trusting it.
         tag = (
             f"{__version__}|sig={int(args.check_signatures)}"
+            f"|wv={int(args.check_weight_values)}"
             f"|max={scanner.MAX_SCAN_BYTES}"
         )
         # load() tolerates a missing or corrupt file (or a tag mismatch) by
@@ -503,7 +512,9 @@ def main(argv: list[str] | None = None, *, label: str | None = None) -> int:
         from hayward.receipt import build as build_receipt
 
         files = _collect_files(targets, scanner, args.exclude, root)
-        settings = {"check_signatures": args.check_signatures, "max_scan_bytes": scanner.MAX_SCAN_BYTES}
+        settings = {"check_signatures": args.check_signatures,
+                    "check_weight_values": args.check_weight_values,
+                    "max_scan_bytes": scanner.MAX_SCAN_BYTES}
         try:
             args.receipt.write_text(
                 json.dumps(build_receipt(files, root, findings, settings), indent=1) + "\n",
