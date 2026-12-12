@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "hayward"
 dynamic = ["version"]
-description = "Static scanner for ML model files: finds code execution in PyTorch, pickle, joblib, GGUF, SafeTensors, ONNX and Keras checkpoints before you load them. Scans offline, one dependency."
+description = "Scan pickle and PyTorch model files (.pt, .pkl, .bin) for code execution before you torch.load them. Offline."
 readme = "README.md"
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
@@ -17,6 +17,7 @@ keywords = [
     "model-scanner", "pickle-scanner", "model-security", "ml-security",
     "huggingface", "pytorch", "safetensors", "gguf", "onnx", "keras",
     "torch-load", "arbitrary-code-execution",
+    "pytorch-model-scanner", "model-file-scanner", "supply-chain-security",
 ]
 classifiers = [
     "Development Status :: 5 - Production/Stable",

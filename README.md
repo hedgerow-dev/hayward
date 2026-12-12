@@ -2,10 +2,11 @@
 
 <!-- mcp-name: io.github.hedgerow-dev/hayward -->
 
-**Hayward is a static security scanner for machine-learning model files.**
-It scans PyTorch, pickle, joblib, GGUF, SafeTensors, ONNX and Keras files, plus
-Hugging Face `config.json`, and tells you whether loading a checkpoint would run
-code, before you load it.
+**Scan a pickle or PyTorch model file before you load it.**
+
+Hayward is an open-source (MIT) static security scanner for machine-learning model files.
+It reads .pt, .pkl and .bin files without running them, and tells you whether loading a checkpoint would run code.
+It also reads joblib, GGUF, SafeTensors, ONNX and Keras files, plus Hugging Face `config.json`.
 
 ![License MIT](https://img.shields.io/badge/license-MIT-013D5A?style=flat-square&labelColor=013D5A)
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-013D5A?style=flat-square&labelColor=013D5A)
@@ -13,6 +14,10 @@ code, before you load it.
 ![Dependencies 1](https://img.shields.io/badge/dependencies-1-708C69?style=flat-square&labelColor=013D5A)
 ![Scan makes no outbound calls](https://img.shields.io/badge/scan_outbound_calls-none-F4A25B?style=flat-square&labelColor=013D5A)
 [![GitHub Marketplace](https://img.shields.io/badge/marketplace-hayward_model_scan-013D5A?style=flat-square&labelColor=013D5A&logo=github)](https://github.com/marketplace/actions/hayward-model-scan)
+
+## Check a .pt or .pkl file before torch.load
+
+Needs Python 3.10 or newer. `hayward scan` makes no network calls.
 
 ```bash
 pip install hayward
@@ -26,6 +31,24 @@ CRITICAL MFV-PICKLE-001  checkpoints/model.pt
 
 1 finding(s): 1 critical
 ```
+
+Do not load a file that comes back CRITICAL. A clean report means Hayward read the file and recognised nothing dangerous. It does not mean the model is safe.
+
+## Hayward vs ModelAudit, ModelScan, picklescan and fickling
+
+We build Hayward and wrote the benchmark harness, so every number here is self-measured. We also wrote 26 of the attacks. This is base installs on one corpus, not a like-for-like accuracy ranking.
+
+| Scanner (version tested) | Files with a verdict, of 248 | Benign files blocked at default gate | PickleCloak exploits blocked, of 57 | PickleCloak chains blocked, of 97 |
+|---|---|---|---|---|
+| Hayward 1.16.1 | 248 | 0 of 222 | 46 | 56 |
+| ModelAudit 0.2.54 | 248 | 90 of 222 | 57 | 97 |
+| ModelScan 0.8.8 | 93 | 0 of 80 | 0 | 0 |
+| picklescan 1.0.5 | 216 | 1 of 192 | 27 | 41 |
+| fickling 0.1.13 | 111 | 90 of 94 | 57 | 97 |
+
+Where rivals win: ModelAudit and fickling block every PickleCloak file. They also block 41% and 96% of the benign files they read.
+Where Hayward misses: its default gate (HIGH or CRITICAL) let through 11 of 57 exploits and 41 of 97 chains. With `--fail-on low` it blocks 51 and 91, and still blocks no benign file in this set.
+Hayward was measured on 1.16.1. Current PyPI is 1.19.0. Full method, per-file results and limits: [Clean, or Just Not Alarmed?](https://hedgerow.dev/blog/clean-or-just-not-alarmed-full)
 
 Or [try it in your browser](https://huggingface.co/spaces/hedgerow-dev/hayward).
 Paste a Hub repo id and the Space scans it server-side, reading only the bytes
