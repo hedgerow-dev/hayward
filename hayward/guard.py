@@ -103,6 +103,9 @@ _STRICT_RULES = frozenset({"MFV-PICKLE-001", "MFV-PICKLE-004", "MFV-PICKLE-005",
 # Repos (org/name) and local folder names whose remote code may run, each as
 # the tuple of path parts transformers files it under, see _module_parts.
 _remote_code: frozenset[tuple[str, ...]] = frozenset()
+_vet_remote_code = False
+_vet_cache: dict[tuple[str, int, int], tuple[bool, str]] = {}
+_MAX_REMOTE_CODE_BYTES = 5 * 1024 * 1024
 _hook_on = False  # the audit hook stays registered once added; this turns it off
 _hook_added = False
 _patched: list[tuple[object, str, object]] = []
@@ -421,6 +424,47 @@ def _module_parts(name: str) -> tuple[str, ...]:
     return tuple(parts)
 
 
+def _vet_with_buckthorn(filename: str) -> tuple[bool, str]:
+    """Return (allowed, reason) by checking a remote-code .py file with Buckthorn."""
+    try:
+        st = os.stat(filename)
+    except OSError as exc:
+        return False, f"could not read remote code file: {exc}"
+    if st.st_size > _MAX_REMOTE_CODE_BYTES:
+        return False, f"remote code exceeds {_MAX_REMOTE_CODE_BYTES} bytes"
+    key = (filename, st.st_size, st.st_mtime_ns)
+    if key in _vet_cache:
+        return _vet_cache[key]
+    try:
+        from buckthorn import hf as bkt_hf
+    except ImportError:
+        return False, "buckthorn is not installed to vet remote code"
+    try:
+        raw = Path(filename).read_bytes()
+    except OSError as exc:
+        return False, f"could not read remote code file: {exc}"
+    if hasattr(bkt_hf, "scan_code_bytes"):
+        result = bkt_hf.scan_code_bytes(Path(filename).name, raw)
+        verdict = result.verdict
+        findings = result.findings
+    else:
+        findings = bkt_hf._check_code(Path(filename).name, raw, set())
+        verdict = (
+            "flagged"
+            if any(f.severity.value != "info" for f in findings)
+            else "not_verified"
+            if any(f.rule_id.startswith("BKT-SKIP-") for f in findings)
+            else "clean"
+        )
+    if verdict == "clean":
+        outcome = (True, "")
+    else:
+        summary = "; ".join(f"{f.rule_id}: {f.message}" for f in findings[:3]) or verdict
+        outcome = (False, f"buckthorn verdict {verdict} ({summary})")
+    _vet_cache[key] = outcome
+    return outcome
+
+
 def _check_remote_code(code) -> None:
     """transformers runs a repo's own .py files (trust_remote_code=True) from
     its dynamic-module cache, laid out as transformers_modules/<org>/<name>/
@@ -440,11 +484,23 @@ def _check_remote_code(code) -> None:
     if folders[:-1] in _remote_code:
         return
     repo = "/".join(folders[:-1]) or filename
+    if _vet_remote_code:
+        allowed, reason = _vet_with_buckthorn(filename)
+        if allowed:
+            return
+        message = (
+            f"transformers is about to run Python code from the model repo {repo} "
+            f"({parts[-1]}), loaded with trust_remote_code=True, and {reason}."
+        )
+    else:
+        message = (
+            f"transformers is about to run Python code from the model repo {repo} "
+            f"({parts[-1]}), loaded with trust_remote_code=True. To allow this "
+            f"repo, call hayward.guard.install(remote_code=[...]) with its id."
+        )
     _enforce([Finding(
         rule_id="MFV-HF-002",
-        message=f"transformers is about to run Python code from the model repo {repo} "
-                f"({parts[-1]}), loaded with trust_remote_code=True. To allow this "
-                f"repo, call hayward.guard.install(remote_code=[...]) with its id.",
+        message=message,
         severity=Severity.HIGH,
         category=Category.INJECTION,
         file_path=filename,
@@ -591,7 +647,7 @@ _hook = _ImportHook()
 def install(
     fail_on: str = "high", mode: str = "block", max_size: int | None = None,
     prescan: bool = True, strict: bool = False, remote_code: tuple[str, ...] | list[str] = (),
-    verified: bool | str = False,
+    verified: bool | str = False, vet_remote_code: bool = False,
 ) -> None:
     """Turn on the load-time check and patch the supported loaders. Calling it
     again replaces the settings.
@@ -606,12 +662,16 @@ def install(
     `remote_code` names the repos (`org/name`) or local model folders whose own
     Python code transformers may run with trust_remote_code=True; any other
     is refused as MFV-HF-002.
+    `vet_remote_code=True` asks Buckthorn to statically scan unallowlisted
+    `transformers_modules` Python files before exec; flagged, unverified, or
+    missing Buckthorn still fails closed as MFV-HF-002.
     `verified=True` looks the bytes each loader reads up in the signed verdict log
     (as `hayward verify --sha256` does) and warns about anything it does not vouch
     for; `verified="strict"` refuses it. Every other check still runs. It needs
     hayward[sign] and the network.
     """
-    global _limit, _mode, _max_size, _prescan, _strict, _hook_on, _hook_added, _remote_code, _verified
+    global _limit, _mode, _max_size, _prescan, _strict, _hook_on, _hook_added
+    global _remote_code, _verified, _vet_remote_code
     if fail_on not in _THRESHOLDS:
         raise ValueError(f"fail_on must be one of {', '.join(_THRESHOLDS)}")
     if mode not in ("block", "warn"):
@@ -628,7 +688,9 @@ def install(
     _limit, _mode, _max_size, _prescan = _THRESHOLDS[fail_on], mode, max_size, prescan
     _strict = bool(strict)
     _verified = verified
+    _vet_remote_code = bool(vet_remote_code)
     _log.clear()
+    _vet_cache.clear()
     # transformers 4.x filed the name as is; newer releases sanitize it.
     _remote_code = frozenset(form for name in remote_code
                              for form in (tuple(name.strip("/").split("/")), _module_parts(name.strip("/"))))
@@ -655,5 +717,20 @@ def uninstall() -> None:
         sys.meta_path.remove(_hook)
 
 
-if os.environ.get("HAYWARD_GUARD", "").lower() != "off":
-    install()
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _install_from_env() -> None:
+    if os.environ.get("HAYWARD_GUARD", "").lower() == "off":
+        return
+    fail_on = os.environ.get("HAYWARD_GUARD_FAIL_ON", "high").strip().lower() or "high"
+    mode = os.environ.get("HAYWARD_GUARD_MODE", "block").strip().lower() or "block"
+    strict = _env_flag("HAYWARD_GUARD_STRICT")
+    vet = _env_flag("HAYWARD_GUARD_VET_REMOTE_CODE")
+    raw_repos = os.environ.get("HAYWARD_GUARD_REMOTE_CODE", "")
+    repos = [r.strip() for r in raw_repos.split(",") if r.strip()]
+    install(fail_on=fail_on, mode=mode, strict=strict, remote_code=repos, vet_remote_code=vet)
+
+
+_install_from_env()
