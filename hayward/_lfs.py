@@ -54,12 +54,8 @@ def _parse_lfs_pointer(data: bytes) -> dict[str, Any] | None:
     return fields
 
 
-def _lfs_pointer_finding(file_path: Path) -> Finding | None:
-    """MFV-LFS-001: the file is a Git LFS pointer, a placeholder a few lines
-    long that replaces the real content until `git lfs pull` fetches it. The
-    scanner read the file completely and found no model in it, because the
-    model was never there: a coverage gap, not a verdict."""
-    head = _scanner._read_file_magic(file_path, _LFS_PROBE_BYTES)
+def _lfs_pointer_finding_from_bytes(file_path: Path, head: bytes) -> Finding | None:
+    """MFV-LFS-001 from an already-read prefix (no filesystem access)."""
     if not head.startswith(b"version "):
         return None
     pointer = _parse_lfs_pointer(head)
@@ -92,4 +88,14 @@ def _lfs_pointer_finding(file_path: Path) -> Finding | None:
         file_path=str(file_path),
         confidence=0.75 if malformed else 0.95,
         metadata=metadata,
+    )
+
+
+def _lfs_pointer_finding(file_path: Path) -> Finding | None:
+    """MFV-LFS-001: the file is a Git LFS pointer, a placeholder a few lines
+    long that replaces the real content until `git lfs pull` fetches it. The
+    scanner read the file completely and found no model in it, because the
+    model was never there: a coverage gap, not a verdict."""
+    return _lfs_pointer_finding_from_bytes(
+        file_path, _scanner._read_file_magic(file_path, _LFS_PROBE_BYTES)
     )

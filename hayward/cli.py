@@ -298,6 +298,8 @@ def main(argv: list[str] | None = None, *, label: str | None = None) -> int:
         from .lock import main as lock_main
 
         return lock_main(args_list[1:])
+    if args_list[:1] == ["run"]:
+        return _run_guarded(args_list[1:])
     parser = argparse.ArgumentParser(
         prog="hayward",
         description=(
@@ -602,6 +604,73 @@ def main(argv: list[str] | None = None, *, label: str | None = None) -> int:
     if args.fail_on_coverage and any(is_coverage_gap(f) for f in gate_findings):
         return 1
     return 0
+
+
+def _run_guarded(argv: list[str]) -> int:
+    """Run a command with hayward.guard injected via a temporary sitecustomize.py."""
+    import os
+    import subprocess
+    import tempfile
+
+    parser = argparse.ArgumentParser(
+        prog="hayward run",
+        description="Run a command with hayward.guard active and no edits to target code.",
+    )
+    parser.add_argument("--mode", choices=("block", "warn"), default="block")
+    parser.add_argument("--fail-on", choices=tuple(_THRESHOLDS), default="high")
+    parser.add_argument("--strict", action="store_true")
+    parser.add_argument(
+        "--vet-remote-code",
+        action="store_true",
+        help="vet unallowlisted trust_remote_code files with Buckthorn before exec",
+    )
+    parser.add_argument(
+        "--remote-code",
+        action="append",
+        default=[],
+        metavar="REPO",
+        help="allow trust_remote_code from this repo id (may be repeated)",
+    )
+    if "--" in argv:
+        split = argv.index("--")
+        flag_args, cmd = argv[:split], argv[split + 1 :]
+    else:
+        flag_args, cmd = argv, []
+    args = parser.parse_args(flag_args)
+    if not cmd:
+        print("hayward run: missing command after --", file=sys.stderr)
+        return 2
+    site_code = (
+        "import importlib.util, os, sys\n"
+        "_self_dir = os.path.dirname(os.path.abspath(__file__))\n"
+        "import hayward.guard  # noqa: F401\n"
+        "_orig = list(sys.path)\n"
+        "try:\n"
+        "    sys.path = [p for p in _orig if os.path.abspath(p or '.') != _self_dir]\n"
+        "    _spec = importlib.util.find_spec('sitecustomize')\n"
+        "    if _spec and _spec.origin and os.path.dirname(os.path.abspath(_spec.origin)) != _self_dir:\n"
+        "        _mod = importlib.util.module_from_spec(_spec)\n"
+        "        _spec.loader.exec_module(_mod)\n"
+        "finally:\n"
+        "    sys.path = _orig\n"
+    )
+    env = os.environ.copy()
+    env["HAYWARD_GUARD"] = "on"
+    env["HAYWARD_GUARD_MODE"] = args.mode
+    env["HAYWARD_GUARD_FAIL_ON"] = args.fail_on
+    env["HAYWARD_GUARD_STRICT"] = "1" if args.strict else "0"
+    env["HAYWARD_GUARD_VET_REMOTE_CODE"] = "1" if args.vet_remote_code else "0"
+    env["HAYWARD_GUARD_REMOTE_CODE"] = ",".join(args.remote_code)
+    with tempfile.TemporaryDirectory(prefix="hayward-run-") as tmp_dir:
+        (Path(tmp_dir) / "sitecustomize.py").write_text(site_code, encoding="utf-8")
+        existing = env.get("PYTHONPATH", "")
+        env["PYTHONPATH"] = f"{tmp_dir}{os.pathsep}{existing}" if existing else tmp_dir
+        try:
+            proc = subprocess.run(cmd, env=env, shell=False)  # noqa: S603
+        except OSError as exc:
+            print(f"hayward run: could not execute {cmd[0]}: {exc}", file=sys.stderr)
+            return 2
+        return proc.returncode
 
 
 if __name__ == "__main__":

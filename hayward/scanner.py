@@ -102,6 +102,7 @@ from hayward._lfs import _LFS_PROBE_BYTES as _LFS_PROBE_BYTES
 from hayward._lfs import _LFS_SIZE_RE as _LFS_SIZE_RE
 from hayward._lfs import _LFS_VERSION_LINE as _LFS_VERSION_LINE
 from hayward._lfs import _lfs_pointer_finding as _lfs_pointer_finding
+from hayward._lfs import _lfs_pointer_finding_from_bytes as _lfs_pointer_finding_from_bytes
 from hayward._lfs import _parse_lfs_pointer as _parse_lfs_pointer
 from hayward._pickle_engine import _BYTES_PUSH_OPCODES as _BYTES_PUSH_OPCODES
 from hayward._pickle_engine import _EMBEDDED_PICKLE_MAX_DEPTH as _EMBEDDED_PICKLE_MAX_DEPTH
@@ -913,6 +914,95 @@ class ModelFileScanner:
                 logger.debug("signature check failed on %s: %s", file_path, exc)
 
         return findings
+
+    def scan_bytes(
+        self,
+        filename: str,
+        data: bytes,
+        *,
+        total_size: int | None = None,
+        _as_suffix: str | None = None,
+    ) -> list[Finding]:
+        """Scan an in-memory buffer named ``filename`` without leaking temp paths.
+
+        When ``total_size`` exceeds ``len(data)``, only SafeTensors header-only
+        validation is supported; other formats fail closed with MFV-SKIP-001.
+        Sibling signature checks are skipped because there is no directory.
+        """
+        display = filename or "artifact"
+        virtual_path = Path(display)
+        try:
+            lfs_finding = _lfs_pointer_finding_from_bytes(virtual_path, data[:_LFS_PROBE_BYTES])
+            if lfs_finding is not None:
+                return [lfs_finding]
+
+            ext = (_as_suffix or virtual_path.suffix).lower()
+            if total_size is not None and total_size > len(data):
+                if ext == ".safetensors":
+                    return self._scan_safetensors(virtual_path, data, file_size=total_size)
+                return [Finding(
+                    rule_id="MFV-SKIP-001",
+                    message=(
+                        f"Model file exceeds in-memory scan cap ({total_size} bytes provided "
+                        f"as a {len(data)}-byte prefix) and cannot be scanned safely from a "
+                        "partial buffer. NOT a clean verdict."
+                    ),
+                    severity=Severity.LOW,
+                    category=Category.AI_ML,
+                    file_path=display,
+                    confidence=0.50,
+                    metadata={"file_size": total_size, "skipped_reason": "oversized"},
+                )]
+
+            if ext == ".safetensors":
+                return self._scan_safetensors(
+                    virtual_path, data, file_size=total_size or len(data)
+                )
+            if ext in self._TEMPLATE_EXTENSIONS:
+                return self._scan_jinja_template(
+                    virtual_path, data.decode("utf-8", errors="replace")
+                )
+            if ext == ".json":
+                try:
+                    parsed = json.loads(data)
+                except (UnicodeDecodeError, json.JSONDecodeError, RecursionError,
+                        ValueError, MemoryError):
+                    parsed = None
+                if isinstance(parsed, dict):
+                    return self._scan_json_config(virtual_path, parsed)
+
+            base = Path(display).name
+            if base in ("", ".", ".."):
+                base = "artifact"
+            with tempfile.TemporaryDirectory(prefix="hayward-bytes-") as tmp_dir:
+                tmp_file = Path(tmp_dir) / base
+                tmp_file.write_bytes(data)
+                findings = self._scan_file_dispatch(tmp_file, ext)
+                tmp_file_str = str(tmp_file)
+                tmp_dir_str = str(tmp_dir)
+                normalized: list[Finding] = []
+                for f in findings:
+                    fp = f.file_path
+                    if fp == tmp_file_str or fp.startswith(tmp_file_str + os.sep) or fp.startswith(
+                        tmp_file_str + ":"
+                    ) or fp.startswith(tmp_file_str + "::"):
+                        f.file_path = display + fp[len(tmp_file_str):]
+                    elif fp.startswith(tmp_dir_str):
+                        f.file_path = display + fp[len(tmp_dir_str):]
+                    elif tmp_file_str in fp:
+                        f.file_path = fp.replace(tmp_file_str, display)
+                    elif tmp_dir_str in fp:
+                        f.file_path = fp.replace(tmp_dir_str, display)
+                    normalized.append(f)
+                return normalized
+        except Exception as exc:
+            logger.debug("scan_bytes failed on %s: %s", display, exc)
+            return [_skip_unverified_finding(
+                virtual_path,
+                f"The scan failed with an unexpected error "
+                f"({type(exc).__name__}), so the buffer was never fully analysed.",
+                metadata={"skipped_reason": "scan_error", "error": type(exc).__name__},
+            )]
 
     def _scan_file_dispatch(self, file_path: Path, ext: str) -> list[Finding]:
         """The scan_file body, wrapped by the exception firewall above."""
