@@ -4,6 +4,25 @@ Notable changes, newest first. Versions follow [semantic versioning](https://sem
 Rule identifiers are part of the public interface and will not be renamed
 within a major version.
 
+## 1.20.0 (2026-12-25)
+
+### Added
+
+- `ModelFileScanner.scan_bytes(filename, data, *, total_size=None)`: in-memory
+  scanning with zero temp-path leakage in `Finding.file_path`. Supports
+  SafeTensors, Jinja templates, JSON configs, and Git LFS pointers (`MFV-LFS-001`)
+  without touching disk.
+- Streaming SafeTensors header validation: when `total_size > len(data)`,
+  `.safetensors` validates header and layout arithmetic against `total_size`
+  while other formats fail closed with `MFV-SKIP-001`.
+- `hayward run -- <command>`: runs a command with `hayward.guard` injected via
+  a temporary `sitecustomize.py` (chaining any existing `sitecustomize`) and no
+  edits to target code, configured through `HAYWARD_GUARD_*` env vars.
+- Buckthorn remote-code bridge (`vet_remote_code=True` / `--vet-remote-code`):
+  statically vets unallowlisted `transformers_modules` Python files via
+  `buckthorn.hf.scan_code_bytes`, failing closed as `MFV-HF-002` when flagged,
+  unverified, or when Buckthorn is missing.
+
 ## 1.19.0 (2026-12-02)
 
 ### Added
