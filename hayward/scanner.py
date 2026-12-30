@@ -2658,7 +2658,15 @@ class ModelFileScanner:
         # Restrict MFV-HF-002 to files that look like HuggingFace configs so
         # unrelated JSON files carrying similarly named keys do not fire.
         is_hf_config = (
-            file_path.name == "config.json"
+            file_path.name in {
+                "config.json",
+                "tokenizer_config.json",
+                "preprocessor_config.json",
+                "feature_extractor_config.json",
+                "image_processor_config.json",
+                "generation_config.json",
+                "processor_config.json",
+            }
             or "model_type" in config
             or "architectures" in config
         )

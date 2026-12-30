@@ -128,6 +128,18 @@ class TestRemoteCodeVector:
         assert not any(f.rule_id == "MFV-HF-002" for f in findings), \
             [(f.rule_id, f.message) for f in findings]
 
+    def test_secondary_hf_config_tokenizer_auto_map_fires(self, tmp_path):
+        obj = {"auto_map": {"AutoTokenizer": "tokenization_custom.CustomTokenizer"}}
+        findings = _scan_json(tmp_path, "tokenizer_config.json", obj)
+        hf002 = [f for f in findings if f.rule_id == "MFV-HF-002"]
+        assert hf002, [(f.rule_id, f.message) for f in findings]
+        assert hf002[0].severity == Severity.MEDIUM
+        assert hf002[0].category == Category.INJECTION
+        assert hf002[0].cwe_ids == [94]
+        assert "tokenization_custom.CustomTokenizer" in hf002[0].metadata["auto_map_targets"]
+        # Unrelated JSON with the same auto_map payload emits nothing.
+        assert _scan_json(tmp_path, "foo.json", obj) == []
+
     def test_non_hf_json_with_auto_map_does_not_fire(self, tmp_path):
         obj = {"auto_map": {"AutoModel": "x.Y"}}
         findings = _scan_json(tmp_path, "foo.json", obj)
