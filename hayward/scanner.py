@@ -446,7 +446,8 @@ _PICKLE_BEARING_FORMATS = frozenset({
 # output, and vendored dependency trees. A model file inside site-packages
 # belongs to a library, not to the project being scanned.
 SKIP_DIR_NAMES = frozenset({
-    ".git", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    ".git", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".cache",
+    ".claude/worktrees",
     "__pycache__", "node_modules", "venv", ".venv", "env",
     "dist", "build", ".eggs", "site-packages", "dist-packages",
     "vendor", "vendored", "third_party", "third-party",
@@ -1684,6 +1685,11 @@ class ModelFileScanner:
         # instead, so a directory whose name merely contains "bundle" is kept.
         if skip_dirs is None:
             skip_dirs = self.skip_dirs
+        # Support both single directory basenames (e.g. ".cache") and nested
+        # relative path prefixes (e.g. ".claude/worktrees") without blanketing
+        # parent directories like ".claude".
+        skip_names = frozenset(entry for entry in skip_dirs if "/" not in entry)
+        skip_seqs = tuple(tuple(entry.split("/")) for entry in skip_dirs if "/" in entry)
         files: list[Path] = []
         # Directory discovery must cover the same extension set scan_file
         # accepts, including the ambiguous ones it resolves by content sniff --
@@ -1704,7 +1710,14 @@ class ModelFileScanner:
                     parts = f.relative_to(root).parts
                 except ValueError:
                     parts = f.parts
-                if any(p in skip_dirs for p in parts):
+                dir_parts = parts[:-1]
+                if any(p in skip_names for p in dir_parts):
+                    continue
+                if skip_seqs and any(
+                    dir_parts[i:i + len(seq)] == seq
+                    for seq in skip_seqs
+                    for i in range(len(dir_parts) - len(seq) + 1)
+                ):
                     continue
                 # User excludes are matched against the path as walked (its
                 # path relative to the scan root) and against every single
@@ -2642,24 +2655,30 @@ class ModelFileScanner:
                 break
 
         # ── Vector 2: auto_map / trust_remote_code remote code ────
+        # Restrict MFV-HF-002 to files that look like HuggingFace configs so
+        # unrelated JSON files carrying similarly named keys do not fire.
+        is_hf_config = (
+            file_path.name == "config.json"
+            or "model_type" in config
+            or "architectures" in config
+        )
+
         # auto_map maps transformers Auto* classes to dotted paths inside the
         # repo's own custom_code modules, which transformers imports and runs
         # when the model is loaded with trust_remote_code=True. Flag its
-        # presence; it is not proof of malice (legitimate custom-architecture
-        # models use it) but it is exactly the surface a hub-hosted repo uses
-        # to reach code execution, hence HIGH at moderate confidence.
+        # presence when non-empty; it is not proof of malice (legitimate
+        # custom-architecture models use it), so report the surface at MEDIUM.
         auto_map = config.get("auto_map")
-        if auto_map is not None:
+        if is_hf_config and isinstance(auto_map, dict) and len(auto_map) > 0:
             # Record the dotted targets when they are the ordinary
             # str -> str / str -> [str, str] shape, so a reviewer can see which
             # module would be imported without re-opening the file.
             targets: list[str] = []
-            if isinstance(auto_map, dict):
-                for value in auto_map.values():
-                    if isinstance(value, str):
-                        targets.append(value)
-                    elif isinstance(value, list):
-                        targets.extend(v for v in value if isinstance(v, str))
+            for value in auto_map.values():
+                if isinstance(value, str):
+                    targets.append(value)
+                elif isinstance(value, list):
+                    targets.extend(v for v in value if isinstance(v, str))
             findings.append(Finding(
                 rule_id="MFV-HF-002",
                 message="config declares auto_map, which points transformers at "
@@ -2667,7 +2686,7 @@ class ModelFileScanner:
                         "are imported and executed when the model is loaded with "
                         "trust_remote_code=True -- the HuggingFace-hub remote-code "
                         "execution vector.",
-                severity=Severity.HIGH,
+                severity=Severity.MEDIUM,
                 category=Category.INJECTION,
                 file_path=str(file_path),
                 confidence=0.70,
@@ -2679,7 +2698,7 @@ class ModelFileScanner:
         # its own repo code should be executed without prompting. That is the
         # remote-code vector stated in the config itself, reported separately
         # from auto_map because either can appear without the other.
-        if config.get("trust_remote_code") is True:
+        if is_hf_config and config.get("trust_remote_code") is True:
             findings.append(Finding(
                 rule_id="MFV-HF-002",
                 message="config sets trust_remote_code: true, asking loaders to "

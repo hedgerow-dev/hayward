@@ -116,11 +116,29 @@ class TestRemoteCodeVector:
         findings = _scan_json(tmp_path, "config.json", obj)
         hf002 = [f for f in findings if f.rule_id == "MFV-HF-002"]
         assert hf002, [(f.rule_id, f.message) for f in findings]
-        assert hf002[0].severity == Severity.HIGH
+        assert hf002[0].severity == Severity.MEDIUM
         assert hf002[0].category == Category.INJECTION
         assert hf002[0].cwe_ids == [94]
         # The dotted targets are surfaced so a reviewer sees what would import.
         assert "modeling_custom.CustomModel" in hf002[0].metadata["auto_map_targets"]
+
+    def test_empty_auto_map_does_not_fire(self, tmp_path):
+        obj = {"model_type": "custom", "auto_map": {}}
+        findings = _scan_json(tmp_path, "config.json", obj)
+        assert not any(f.rule_id == "MFV-HF-002" for f in findings), \
+            [(f.rule_id, f.message) for f in findings]
+
+    def test_non_hf_json_with_auto_map_does_not_fire(self, tmp_path):
+        obj = {"auto_map": {"AutoModel": "x.Y"}}
+        findings = _scan_json(tmp_path, "foo.json", obj)
+        assert not any(f.rule_id == "MFV-HF-002" for f in findings), \
+            [(f.rule_id, f.message) for f in findings]
+
+    def test_non_hf_json_with_trust_remote_code_does_not_fire(self, tmp_path):
+        obj = {"trust_remote_code": True}
+        findings = _scan_json(tmp_path, "foo.json", obj)
+        assert not any(f.rule_id == "MFV-HF-002" for f in findings), \
+            [(f.rule_id, f.message) for f in findings]
 
     def test_trust_remote_code_true_fires(self, tmp_path):
         obj = {"model_type": "custom", "trust_remote_code": True}
